@@ -838,7 +838,7 @@ const OverlayRenderer: React.FC<{ overlay: Overlay; theme: ThemeConfig }> = ({
 // ---------------------------------------------------------------------------
 
 const HARD_CUTS = ["cut", "none", "hard_cut"];
-const DEFAULT_TRANSITION = "smooth";
+const DEFAULT_TRANSITION = "smooth"; // used only for unknown/empty names when a transition is requested
 const DEFAULT_TRANSITION_SECONDS = 0.5;
 
 /** Normalise names like "slide-left" / "Slide Left" / "dissolve" to a known key. */
@@ -855,6 +855,8 @@ const isHardCut = (name?: string): boolean =>
 /** Transition used at the boundary where `next` follows `prev`. */
 const boundaryTransition = (prev: Cut, next: Cut): { type: string; seconds: number } | null => {
   const requested = next.transition_in ?? prev.transition_out;
+  // No transition requested on either side: keep the original hard cut.
+  if (!requested) return null;
   // Explicit "cut" on either side keeps a hard cut.
   if (isHardCut(next.transition_in) || (next.transition_in == null && isHardCut(prev.transition_out))) {
     return null;
