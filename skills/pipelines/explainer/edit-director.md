@@ -168,3 +168,23 @@ Validate the edit_decisions artifact against the schema and persist via checkpoi
 - **No ducking**: Music playing at full volume under narration makes the video unwatchable. Always configure ducking.
 - **Same transition everywhere**: Varying transitions creates rhythm. Use the playbook's allowed set, but don't use the same one for every cut.
 - **Subtitle font mismatch**: Subtitles should use the playbook's body font, not a random default.
+
+## Transition Vocabulary (Remotion Explainer composition)
+
+`transition_in` on a cut sets the motion between the previous cut and this one;
+`transition_out` is used only if the next cut sets none. `transition_duration`
+is in seconds (default 0.5, capped at half the cut length). Neighbouring cuts
+overlap by the transition length, so keep important narration away from the boundary.
+No transition field on either side = hard cut.
+
+| Value | Motion | Good for |
+|---|---|---|
+| `fade` / `dissolve` | Crossfade | Topic shifts, calm pacing |
+| `smooth` | Crossfade + slight push-in | General-purpose default when you want motion |
+| `zoom_in` / `zoom_out` | Scale + fade | Emphasis, reveals |
+| `blur` | Blur dissolve | Time jumps, dreamy shifts |
+| `slide_left` / `slide_right` / `slide_up` / `slide_down` | New scene pushes the old one | Sequential steps, lists, before/after |
+| `wipe_left` / `wipe_right` | Directional reveal | Comparisons |
+| `cut` / `none` | Hard cut | Fast pacing, documentary register |
+
+Vary the choices, and follow the active playbook's allowed set.
