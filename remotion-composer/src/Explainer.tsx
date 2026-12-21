@@ -3,6 +3,7 @@ import {
   Audio,
   Img,
   OffthreadVideo,
+  Easing,
   Sequence,
   interpolate,
   spring,
@@ -408,7 +409,6 @@ const ImageScene: React.FC<{ src: string; animation?: string }> = ({
           width: "100%",
           height: "100%",
           objectFit: "cover",
-          opacity: fadeIn * fadeOut,
           transform: `scale(${scale}) translate(${translateX}px, ${translateY}px)`,
           willChange: "transform, opacity",
         }}
@@ -425,43 +425,18 @@ const ImageScene: React.FC<{ src: string; animation?: string }> = ({
 const VideoScene: React.FC<{
   src: string;
   startFrom?: number;
-  transitionIn?: string;
-  transitionOut?: string;
-  transitionDuration?: number;
   sceneDurationSeconds: number;
   backgroundColor?: string;
 }> = ({
   src,
   startFrom = 0,
-  transitionIn,
-  transitionOut,
-  transitionDuration,
   sceneDurationSeconds,
   backgroundColor = "#0F172A",
 }) => {
-  const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const durationInFrames = Math.max(1, Math.round(sceneDurationSeconds * fps));
+  void sceneDurationSeconds;
 
-  const hardIn = ["cut", "none"].includes((transitionIn || "").toLowerCase());
-  const hardOut = ["cut", "none"].includes((transitionOut || "").toLowerCase());
-  const transitionFrames = Math.max(
-    1,
-    Math.round((transitionDuration ?? 8 / fps) * fps),
-  );
-  const fadeIn = hardIn
-    ? 1
-    : interpolate(frame, [0, transitionFrames], [0, 1], {
-        extrapolateLeft: "clamp",
-        extrapolateRight: "clamp",
-      });
-  const fadeOutStart = Math.max(0, durationInFrames - transitionFrames);
-  const fadeOut = hardOut
-    ? 1
-    : interpolate(frame, [fadeOutStart, durationInFrames], [1, 0], {
-        extrapolateLeft: "clamp",
-        extrapolateRight: "clamp",
-      });
+  // Entrance/exit motion is handled by <SceneTransition> around every cut.
 
   return (
     <AbsoluteFill style={{ background: backgroundColor }}>
@@ -472,7 +447,6 @@ const VideoScene: React.FC<{
           width: "100%",
           height: "100%",
           objectFit: "cover",
-          opacity: fadeIn * fadeOut,
         }}
         muted
       />
@@ -788,9 +762,6 @@ const SceneRenderer: React.FC<{ cut: Cut; theme: ThemeConfig; captionSafeBottom?
       <VideoScene
         src={cut.source}
         startFrom={cut.source_in_seconds ?? 0}
-        transitionIn={cut.transition_in}
-        transitionOut={cut.transition_out}
-        transitionDuration={cut.transition_duration}
         sceneDurationSeconds={cut.out_seconds - cut.in_seconds}
         backgroundColor={cut.backgroundColor}
       />,
@@ -863,6 +834,171 @@ const OverlayRenderer: React.FC<{ overlay: Overlay; theme: ThemeConfig }> = ({
 };
 
 // ---------------------------------------------------------------------------
+// Scene transitions — motion between cuts (applied to every cut type)
+// ---------------------------------------------------------------------------
+
+const HARD_CUTS = ["cut", "none", "hard_cut"];
+const DEFAULT_TRANSITION = "smooth";
+const DEFAULT_TRANSITION_SECONDS = 0.5;
+
+/** Normalise names like "slide-left" / "Slide Left" / "dissolve" to a known key. */
+const normaliseTransition = (name?: string): string => {
+  const key = (name || "").toLowerCase().trim().replace(/[\s-]+/g, "_");
+  if (!key) return DEFAULT_TRANSITION;
+  if (key === "dissolve" || key === "crossfade" || key === "fade_in" || key === "fade_out") return "fade";
+  return key;
+};
+
+const isHardCut = (name?: string): boolean =>
+  HARD_CUTS.includes((name || "").toLowerCase().trim());
+
+/** Transition used at the boundary where `next` follows `prev`. */
+const boundaryTransition = (prev: Cut, next: Cut): { type: string; seconds: number } | null => {
+  const requested = next.transition_in ?? prev.transition_out;
+  // Explicit "cut" on either side keeps a hard cut.
+  if (isHardCut(next.transition_in) || (next.transition_in == null && isHardCut(prev.transition_out))) {
+    return null;
+  }
+  const seconds = Math.max(
+    0.1,
+    next.transition_duration ?? prev.transition_duration ?? DEFAULT_TRANSITION_SECONDS,
+  );
+  return { type: normaliseTransition(requested), seconds };
+};
+
+const easeInOut = Easing.bezier(0.45, 0, 0.15, 1);
+
+/**
+ * Wraps a scene and animates its entrance (`inFrames`) and exit (`outFrames`).
+ * The incoming scene renders above the outgoing one, so slides read as pushes
+ * and fades as crossfades.
+ */
+const SceneTransition: React.FC<{
+  inType?: string;
+  inFrames: number;
+  outType?: string;
+  outFrames: number;
+  children: React.ReactNode;
+}> = ({ inType, inFrames, outType, outFrames, children }) => {
+  const frame = useCurrentFrame();
+  const { durationInFrames } = useVideoConfig();
+
+  const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: easeInOut } as const;
+  // 0 -> 1 while entering, 0 -> 1 while leaving
+  const pIn = inType && inFrames > 0 ? interpolate(frame, [0, inFrames], [0, 1], clamp) : 1;
+  const pOut =
+    outType && outFrames > 0
+      ? interpolate(frame, [durationInFrames - outFrames, durationInFrames], [0, 1], clamp)
+      : 0;
+
+  let opacity = 1;
+  let transform = "";
+  let filter = "";
+  let clipPath: string | undefined;
+
+  const enter = (type: string, p: number) => {
+    const rest = 1 - p;
+    switch (type) {
+      case "fade":
+        opacity *= p;
+        break;
+      case "zoom":
+      case "zoom_in":
+        opacity *= p;
+        transform += ` scale(${1 + 0.25 * rest})`;
+        break;
+      case "zoom_out":
+        opacity *= p;
+        transform += ` scale(${1 - 0.15 * rest})`;
+        break;
+      case "blur":
+        opacity *= interpolate(p, [0, 0.6], [0, 1], { extrapolateRight: "clamp" });
+        filter += ` blur(${24 * rest}px)`;
+        break;
+      case "slide_left":
+      case "push_left":
+        transform += ` translateX(${100 * rest}%)`;
+        break;
+      case "slide_right":
+      case "push_right":
+        transform += ` translateX(${-100 * rest}%)`;
+        break;
+      case "slide_up":
+      case "push_up":
+        transform += ` translateY(${100 * rest}%)`;
+        break;
+      case "slide_down":
+      case "push_down":
+        transform += ` translateY(${-100 * rest}%)`;
+        break;
+      case "wipe_left":
+        clipPath = `inset(0 0 0 ${100 * rest}%)`;
+        break;
+      case "wipe_right":
+        clipPath = `inset(0 ${100 * rest}% 0 0)`;
+        break;
+      case "smooth":
+      default:
+        // Gentle crossfade with a slight push-in — works for any content.
+        opacity *= p;
+        transform += ` scale(${1 + 0.06 * rest})`;
+        break;
+    }
+  };
+
+  const leave = (type: string, q: number) => {
+    switch (type) {
+      case "slide_left":
+      case "push_left":
+        transform += ` translateX(${-100 * q}%)`;
+        break;
+      case "slide_right":
+      case "push_right":
+        transform += ` translateX(${100 * q}%)`;
+        break;
+      case "slide_up":
+      case "push_up":
+        transform += ` translateY(${-100 * q}%)`;
+        break;
+      case "slide_down":
+      case "push_down":
+        transform += ` translateY(${100 * q}%)`;
+        break;
+      case "zoom":
+      case "zoom_in":
+        transform += ` scale(${1 + 0.1 * q})`;
+        break;
+      case "zoom_out":
+        transform += ` scale(${1 - 0.1 * q})`;
+        break;
+      case "blur":
+        filter += ` blur(${24 * q}px)`;
+        break;
+      default:
+        // fade / smooth / wipe: the incoming scene covers the outgoing one,
+        // so the outgoing scene simply stays put (keeps the crossfade clean).
+        break;
+    }
+  };
+
+  if (inType && pIn < 1) enter(inType, pIn);
+  if (outType && pOut > 0) leave(outType, pOut);
+
+  return (
+    <AbsoluteFill
+      style={{
+        opacity,
+        transform: transform.trim() || undefined,
+        filter: filter.trim() || undefined,
+        clipPath,
+      }}
+    >
+      {children}
+    </AbsoluteFill>
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Main composition
 // ---------------------------------------------------------------------------
 
@@ -880,13 +1016,35 @@ export const Explainer: React.FC<ExplainerProps> = (props) => {
       <AnimatedBackground theme={theme} />
 
       {/* Layer 1: Visual scenes */}
-      {cuts.map((cut) => {
-        const from = Math.round(cut.in_seconds * fps);
-        const duration = Math.round((cut.out_seconds - cut.in_seconds) * fps);
+      {cuts.map((cut, idx) => {
+        const baseFrom = Math.round(cut.in_seconds * fps);
+        const baseDuration = Math.round((cut.out_seconds - cut.in_seconds) * fps);
+
+        // Transitions at the boundaries with the previous / next cut. Each
+        // neighbouring scene is extended by half the transition so they
+        // overlap and the cut point stays aligned with the narration.
+        const enterT = idx > 0 ? boundaryTransition(cuts[idx - 1], cut) : null;
+        const leaveT = idx < cuts.length - 1 ? boundaryTransition(cut, cuts[idx + 1]) : null;
+        const clampFrames = (seconds: number) =>
+          Math.max(2, Math.min(Math.round(seconds * fps), Math.floor(baseDuration / 2)));
+        const inFrames = enterT ? clampFrames(enterT.seconds) : 0;
+        const outFrames = leaveT ? clampFrames(leaveT.seconds) : 0;
+        const padIn = Math.floor(inFrames / 2);
+        const padOut = Math.ceil(outFrames / 2);
+
+        const from = baseFrom - padIn;
+        const duration = baseDuration + padIn + padOut;
 
         return (
           <Sequence key={cut.id} from={from} durationInFrames={duration}>
-            <SceneRenderer cut={cut} theme={theme} captionSafeBottom={captionSafeBottom} />
+            <SceneTransition
+              inType={enterT?.type}
+              inFrames={inFrames}
+              outType={leaveT?.type}
+              outFrames={outFrames}
+            >
+              <SceneRenderer cut={cut} theme={theme} captionSafeBottom={captionSafeBottom} />
+            </SceneTransition>
           </Sequence>
         );
       })}
